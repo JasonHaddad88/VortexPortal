@@ -111,9 +111,8 @@ class SignInActivity : AppCompatActivity() {
     }
 
     private fun onSubmit() {
-        // Guard: Turso must be configured first.
-        if (!Prefs.isTursoConfigured(this)) {
-            setStatus("Database not configured. Tap \"Database setup\" below.", err = true)
+        if (!Prefs.isConnectionConfigured(this)) {
+            setStatus("Not connected yet. Tap \"Connection setup\" below.", err = true)
             return
         }
         val username = b.username.text.toString().trim()
@@ -158,14 +157,20 @@ class SignInActivity : AppCompatActivity() {
                     // signed in either way; the device just won't appear
                     // in My-devices until the next attempt succeeds.
                     val enrollOk = runCatching {
-                        Auth.ensureSelfEnrolled(this@SignInActivity, result.userId, devName)
+                        Auth.ensureSelfEnrolled(this@SignInActivity, result.userId, devName,
+                                                result.hubSession)
                     }.getOrNull()
                     if (enrollOk == null) {
                         setStatus(
-                            "Signed in, but couldn't auto-enroll this phone " +
-                            "(check your Turso permissions or schema).",
+                            "Signed in, but couldn't add this phone to your account. " +
+                            "Please try again.",
                             err = true,
                         )
+                        // Through a hub nothing works without it, so stay.
+                        if (result.hubSession != null) {
+                            Prefs.clearSession(this@SignInActivity)
+                            return@launch
+                        }
                     }
                     // B11.2: kick the foreground service so the
                     // DirectServer comes up and other devices can dial

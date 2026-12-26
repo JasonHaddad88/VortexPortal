@@ -236,8 +236,9 @@ class DriverService : Service(), CameraEngine.FrameSink {
         if (peerPublisherJob != null) return
         if (!Prefs.isSignedIn(this)) return
         peerPublisherJob = peerScope.launch {
-            val cli = tursoClientFrom(this@DriverService) ?: return@launch
-            try { PeerRegistry.ensureSchema(cli) } catch (_: TursoError) { /* retry next pass */ }
+            tursoClientFrom(this@DriverService)?.let {
+                try { PeerRegistry.ensureSchema(it) } catch (_: TursoError) { /* retry next pass */ }
+            }
             // Wait up to ~15 s for the kernel-assigned port to land.
             var attempts = 0
             while ((directServerImpl?.port() ?: 0) <= 0 && attempts < 30) {
@@ -269,10 +270,13 @@ class DriverService : Service(), CameraEngine.FrameSink {
         if (commandPollerJob != null) return
         if (!Prefs.isSignedIn(this)) return
         commandPollerJob = peerScope.launch {
-            val cli = tursoClientFrom(this@DriverService) ?: return@launch
-            try { CommandQueue.ensureSchema(cli) } catch (_: TursoError) { /* retry next pass */ }
+            tursoClientFrom(this@DriverService)?.let {
+                try { CommandQueue.ensureSchema(it) } catch (_: TursoError) { /* retry next pass */ }
+            }
             while (true) {
-                drainCommandQueueOnce(cli)
+                try { drainCommandQueueOnce() } catch (e: Exception) {
+                    Log.w(TAG, "command poll failed: ${e.message}")
+                }
                 delay(30_000L)
             }
         }
@@ -288,31 +292,29 @@ class DriverService : Service(), CameraEngine.FrameSink {
         if (hubDiscoveryJob != null) return
         if (!Prefs.isSignedIn(this)) return
         hubDiscoveryJob = peerScope.launch {
-            val cli = tursoClientFrom(this@DriverService) ?: return@launch
             while (true) {
-                val freshest = HubDiscovery.queryFreshest(cli)
-                Prefs.saveRelayDiscovered(this@DriverService, freshest)
+                Directory.refreshHubs(this@DriverService)
                 delay(60_000L)
             }
         }
     }
 
-    private fun drainCommandQueueOnce(cli: TursoClient) {
+    private fun drainCommandQueueOnce() {
         val deviceId = Prefs.deviceId(this) ?: return
-        val pending = CommandQueue.pendingFor(cli, deviceId)
+        val pending = Directory.pending(this, deviceId)
         for (cmd in pending) {
             if (cmd.op !in CommandQueue.WHITELIST) {
-                CommandQueue.markExecuted(
-                    cli, cmd.id, error = "op not in queue whitelist: ${cmd.op}",
+                Directory.markDone(
+                    this, cmd.id, error = "op not in queue whitelist: ${cmd.op}",
                 )
                 continue
             }
             try {
                 val result = bgDispatcher.runUnary(cmd.op, cmd.args)
-                CommandQueue.markExecuted(cli, cmd.id, result = result)
+                Directory.markDone(this, cmd.id, result = result)
             } catch (e: Throwable) {
-                CommandQueue.markExecuted(
-                    cli, cmd.id,
+                Directory.markDone(
+                    this, cmd.id,
                     error = "${e.javaClass.simpleName}: ${e.message ?: ""}",
                 )
             }
@@ -326,7 +328,6 @@ class DriverService : Service(), CameraEngine.FrameSink {
         if (port <= 0) return
         val ips = DeviceHosts.reachableIps()
         if (ips.isEmpty()) return
-        val hosts = ips.map { "$it:$port" }
         val ticket = PeerRegistry.newTicket()
         currentTicket = ticket
         // Also register the ticket with the DirectServer so the WS
@@ -334,21 +335,20 @@ class DriverService : Service(), CameraEngine.FrameSink {
         // path expects a one-shot consumption; we re-arm at every
         // refresh so the published ticket stays valid.
         try { server.armTicketValue(ticket) } catch (_: Throwable) { /* ignore */ }
-        val cli = tursoClientFrom(this) ?: return
         try {
-            PeerRegistry.publish(cli, deviceId, hosts, port, ticket)
-        } catch (e: TursoError) {
+            Directory.publish(this, deviceId, ips, port, ticket)
+        } catch (e: Exception) {
             android.util.Log.w(TAG, "peer publish failed: ${e.message}")
         }
     }
 
     private fun retractPeerSync() {
         val deviceId = Prefs.deviceId(this) ?: return
-        val cli = tursoClientFrom(this) ?: return
+        val app = applicationContext
         // Fire-and-forget on a thread so service shutdown doesn't block
         // on the network call.
         Thread {
-            try { PeerRegistry.retract(cli, deviceId) } catch (_: Throwable) {}
+            try { Directory.retract(app, deviceId) } catch (_: Throwable) {}
         }.apply { isDaemon = true; start() }
     }
 

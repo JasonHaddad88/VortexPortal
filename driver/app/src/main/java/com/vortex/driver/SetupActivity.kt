@@ -13,22 +13,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * B11: first-run database setup. The APK talks to Turso directly
- * (no FastAPI hub server). The user pastes:
+ * Connection setup. Normally this is one thing: your hub's address. The hub
+ * keeps the database token, and this phone signs in with a username and
+ * password like any browser would (V5.43).
  *
- *   - a libsql:// URL (or https://… for the Hrana HTTP endpoint)
- *   - a JWT auth token (from `turso db tokens create <db>`)
- *
- * We probe the connection with `SELECT 1` before saving, so a typo
- * or expired token fails here instead of confusingly later on the
- * Sign-in screen. On success we save the pair to [Prefs] and route
- * the user into the sign-in flow (which now reads from Turso
- * directly via [Auth]).
- *
- * If the URL/token combo can't authenticate (HTTP 401) or the host
- * doesn't resolve, the error string is surfaced verbatim. The most
- * common failures are wrong URL scheme (libsql:// vs https://) and
- * stale tokens, both of which produce clear messages from Turso.
+ * The database fields are for the older direct mode, where the phone holds
+ * the database token itself and needs no hub on the same Wi-Fi. That token
+ * controls every account, so it only belongs on the owner's own phones.
  */
 class SetupActivity : AppCompatActivity() {
 
@@ -39,54 +30,48 @@ class SetupActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         b = ActivitySetupBinding.inflate(layoutInflater)
         setContentView(b.root)
-        // Pre-fill if the user is reconfiguring an existing Turso setup.
         b.tursoUrl.setText(Prefs.tursoUrl(this) ?: "")
         b.tursoToken.setText(Prefs.tursoToken(this) ?: "")
-        b.relayUrl.setText(Prefs.relayUrl(this) ?: "")
-        b.saveBtn.setOnClickListener { onSave() }
-        b.testBtn.setOnClickListener { onTest() }
+        b.relayUrl.setText(Prefs.bootstrapUrl(this) ?: "")
+        b.saveBtn.setOnClickListener { check(save = true) }
+        b.testBtn.setOnClickListener { check(save = false) }
     }
 
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
 
-    private fun onSave() {
-        val (url, token) = readForm() ?: return
-        val relay = b.relayUrl.text.toString().trim().trimEnd('/')
-        if (relay.isNotEmpty() && !relay.startsWith("http://") && !relay.startsWith("https://")) {
-            setStatus("Relay URL must start with http:// or https://", err = true); return
-        }
+    private data class Form(val hub: String, val dbUrl: String, val dbToken: String) {
+        val direct: Boolean get() = dbUrl.isNotEmpty()
+    }
+
+    private fun check(save: Boolean) {
+        val form = readForm() ?: return
         setBusy(true)
-        setStatus("Verifying connection…", err = false)
+        setStatus("Checking connection…", err = false)
         scope.launch {
-            val r = probe(url, token)
+            val problem = if (form.direct) probe(form.dbUrl, form.dbToken)
+                          else withContext(Dispatchers.IO) { HubApi.probe(form.hub) }
             setBusy(false)
-            if (r == null) {
-                Prefs.saveTurso(this@SetupActivity, url, token)
-                if (relay.isNotEmpty()) Prefs.saveRelay(this@SetupActivity, relay)
-                else                    Prefs.clearRelay(this@SetupActivity)
-                setStatus("Connected. Saved.", err = false)
-                // Forward to sign-in; clear-task so back doesn't bounce
-                // back into Setup until the user explicitly Resets.
-                val i = Intent(this@SetupActivity, SignInActivity::class.java)
-                i.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-                startActivity(i)
-                finish()
-            } else {
-                setStatus("Couldn't connect: $r", err = true)
+            when {
+                problem != null -> setStatus("Couldn't connect: $problem", err = true)
+                save -> saveAndContinue(form)
+                else -> setStatus("Connection OK. Ready to save.", err = false)
             }
         }
     }
 
-    private fun onTest() {
-        val (url, token) = readForm() ?: return
-        setBusy(true)
-        setStatus("Probing…", err = false)
-        scope.launch {
-            val r = probe(url, token)
-            setBusy(false)
-            if (r == null) setStatus("Connection OK -- ready to save.", err = false)
-            else            setStatus("Couldn't connect: $r", err = true)
-        }
+    private fun saveAndContinue(form: Form) {
+        if (form.direct) Prefs.saveTurso(this, form.dbUrl, form.dbToken)
+        else             Prefs.clearTurso(this)
+        if (form.hub.isNotEmpty()) Prefs.saveRelay(this, form.hub)
+        else                       Prefs.clearRelay(this)
+        // The background service picks its connection when it starts, and
+        // the old sign-in may belong to a different hub.
+        stopService(Intent(this, DriverService::class.java))
+        Prefs.clearSession(this)
+        val i = Intent(this, SignInActivity::class.java)
+        i.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        startActivity(i)
+        finish()
     }
 
     /** Returns null on success, error string on failure. */
@@ -99,17 +84,25 @@ class SetupActivity : AppCompatActivity() {
             catch (e: Throwable)    { "${e.javaClass.simpleName}: ${e.message ?: ""}" }
         }
 
-    private fun readForm(): Pair<String, String>? {
-        val url = b.tursoUrl.text.toString().trim()
-        val token = b.tursoToken.text.toString().trim()
-        if (url.isEmpty() || token.isEmpty()) {
-            setStatus("Both fields are required.", err = true); return null
+    private fun readForm(): Form? {
+        val f = Form(
+            hub = b.relayUrl.text.toString().trim().trimEnd('/'),
+            dbUrl = b.tursoUrl.text.toString().trim(),
+            dbToken = b.tursoToken.text.toString().trim(),
+        )
+        val problem = when {
+            f.dbUrl.isEmpty() != f.dbToken.isEmpty() ->
+                "Fill in both database fields, or leave both empty."
+            f.hub.isEmpty() && !f.direct -> "Enter your hub's address."
+            f.hub.isNotEmpty() && !NetGuard.isAllowed(f.hub) ->
+                "The hub address must start with https://. Plain http:// only works on your own network."
+            f.direct && listOf("libsql://", "https://", "http://", "wss://")
+                .none { f.dbUrl.startsWith(it) } ->
+                "The database URL should start with libsql:// or https://."
+            else -> null
         }
-        if (!url.startsWith("libsql://") && !url.startsWith("https://") &&
-            !url.startsWith("http://") && !url.startsWith("wss://")) {
-            setStatus("URL should start with libsql:// (or https://).", err = true); return null
-        }
-        return url to token
+        if (problem != null) { setStatus(problem, err = true); return null }
+        return f
     }
 
     private fun setStatus(text: String, err: Boolean) {

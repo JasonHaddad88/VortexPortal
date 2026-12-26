@@ -52,7 +52,9 @@ object HubDiscovery {
         // from a Termux self-loop; that's useless to an APK on a
         // different device). Prefer the newest non-loopback row.
         for (r in rows) {
-            val url = (r["url"] as? String)?.trim()?.trimEnd('/') ?: continue
+            val url = (r["url"] as? String)
+                // Hubs before V5.43 on Windows published a stray BOM.
+                ?.trim()?.removePrefix("\uFEFF")?.trimEnd('/') ?: continue
             if (url.isEmpty()) continue
             if (isLoopback(url)) continue
             return url

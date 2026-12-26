@@ -151,6 +151,26 @@ CREATE TABLE IF NOT EXISTS audit_log (
     ok         INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_audit_owner_ts ON audit_log(owner_id, ts);
+
+CREATE TABLE IF NOT EXISTS device_peers (
+    device_id  TEXT PRIMARY KEY,
+    hosts      TEXT NOT NULL,
+    port       INTEGER,
+    ticket     TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS device_commands (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id    TEXT NOT NULL,
+    op           TEXT NOT NULL,
+    args_json    TEXT NOT NULL DEFAULT '{}',
+    created_by   TEXT,
+    created_at   INTEGER NOT NULL,
+    executed_at  INTEGER,
+    result_json  TEXT,
+    error        TEXT
+);
 """
 
 
@@ -519,6 +539,13 @@ def init(db_path: Path, sync_url: Optional[str] = None,
             con.commit()
 
 
+def is_remote() -> bool:
+    """True when the ACTIVE backend is the shared remote database. False on
+    plain SQLite -- including the empty local file init() falls back to when
+    a configured remote can't be reached."""
+    return _backend is not None and not isinstance(_backend, _SqliteBackend)
+
+
 def _migrate(con) -> None:
     """Idempotent column additions. _SCHEMA only CREATEs IF NOT EXISTS, so
     an already-existing devices table won't pick up new columns — add them
@@ -740,6 +767,97 @@ def delete_device(device_id: str, owner_id: int) -> bool:
         cur = con.execute(
             "DELETE FROM devices WHERE id = ? AND owner_id = ?",
             (device_id, owner_id),
+        )
+        deleted = cur.rowcount > 0
+        if deleted:
+            con.execute("DELETE FROM device_peers WHERE device_id = ?",
+                        (device_id,))
+            con.execute("DELETE FROM device_commands WHERE device_id = ?",
+                        (device_id,))
+        return deleted
+
+
+# ---------------------------------------------------------------------------
+# Peer directory + queued commands (V5.43). The Android app used to read and
+# write these two tables with the database token itself. The hub now does it
+# on the device's behalf, limited to the device's own account, so no device
+# needs that token. Same table shapes as PeerRegistry.kt / CommandQueue.kt.
+# ---------------------------------------------------------------------------
+PEER_STALE_SEC = 90
+
+
+def publish_peer(device_id: str, hosts: list, port: int, ticket: str) -> None:
+    """`hosts` are "ip:port" strings, dialled verbatim by the phone app."""
+    with _connect() as con:
+        con.execute(
+            "INSERT INTO device_peers "
+            "(device_id, hosts, port, ticket, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(device_id) DO UPDATE SET hosts=excluded.hosts, "
+            "port=excluded.port, ticket=excluded.ticket, "
+            "updated_at=excluded.updated_at",
+            (device_id, json.dumps(hosts), int(port), ticket,
+             int(time.time())),
+        )
+
+
+def remove_peer(device_id: str) -> None:
+    with _connect() as con:
+        con.execute("DELETE FROM device_peers WHERE device_id = ?",
+                    (device_id,))
+
+
+def peers_for_owner(owner_id: int) -> list:
+    """Fresh peer rows for ONE account's devices."""
+    with _connect() as con:
+        rows = con.execute(
+            "SELECT p.device_id, p.hosts, p.port, p.ticket, p.updated_at "
+            "FROM device_peers p JOIN devices d ON d.id = p.device_id "
+            "WHERE d.owner_id = ? AND p.updated_at >= ?",
+            (owner_id, int(time.time()) - PEER_STALE_SEC),
+        ).fetchall()
+    out = []
+    for r in rows:
+        try:
+            hosts = json.loads(r["hosts"])
+        except (TypeError, ValueError):
+            continue
+        out.append({"device_id": r["device_id"], "hosts": hosts,
+                    "port": r["port"], "ticket": r["ticket"],
+                    "updated_at": r["updated_at"]})
+    return out
+
+
+def enqueue_command(device_id: str, op: str, args: dict,
+                    created_by: str) -> None:
+    with _connect() as con:
+        con.execute(
+            "INSERT INTO device_commands "
+            "(device_id, op, args_json, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (device_id, op, json.dumps(args), created_by, int(time.time())),
+        )
+
+
+def pending_commands(device_id: str, limit: int = 16) -> list:
+    with _connect() as con:
+        rows = con.execute(
+            "SELECT id, op, args_json, created_at FROM device_commands "
+            "WHERE device_id = ? AND executed_at IS NULL "
+            "ORDER BY id ASC LIMIT ?",
+            (device_id, int(limit)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def finish_command(command_id: int, device_id: str,
+                   result: Optional[str], error: Optional[str]) -> bool:
+    with _connect() as con:
+        cur = con.execute(
+            "UPDATE device_commands SET executed_at = ?, result_json = ?, "
+            "error = ? WHERE id = ? AND device_id = ? "
+            "AND executed_at IS NULL",
+            (int(time.time()), result, error, int(command_id), device_id),
         )
         return cur.rowcount > 0
 
@@ -1350,4 +1468,6 @@ def purge_expired() -> None:
         con.execute("DELETE FROM node_endpoints WHERE last_seen < ?",
                     (now - 3600,))
         con.execute("DELETE FROM device_presence WHERE last_seen < ?",
+                    (now - 3600,))
+        con.execute("DELETE FROM device_peers WHERE updated_at < ?",
                     (now - 3600,))

@@ -25,11 +25,11 @@ class EntryActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // B11 routing tree:
-        //   1. No Turso URL+token yet  -> SetupActivity (paste DB creds)
+        //   1. No hub (or database) yet -> SetupActivity
         //   2. Not signed in            -> SignInActivity
         //   3. Signed in                -> DevicesActivity
         val next = when {
-            !Prefs.isTursoConfigured(this) -> Intent(this, SetupActivity::class.java)
+            !Prefs.isConnectionConfigured(this) -> Intent(this, SetupActivity::class.java)
             !Prefs.isSignedIn(this)         -> Intent(this, SignInActivity::class.java)
             else                            -> Intent(this, DevicesActivity::class.java)
         }

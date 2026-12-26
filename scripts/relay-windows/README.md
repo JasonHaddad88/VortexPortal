@@ -37,10 +37,10 @@ and click **+ Self-Register this device** so this PC appears in your fleet.
 - **Survive a reboot with nobody present:** enable auto sign-in — run
   `netplwiz`, untick *"Users must enter a user name and password."* The
   task fires on the auto-logon.
-- **A URL that never changes (optional):** quick tunnels rotate their URL
-  on restart; Vortex already follows the rotation via `node_endpoints`
-  auto-discovery, so you usually don't care. If you want a permanent URL
-  (and own a domain), use a **named** Cloudflare tunnel:
+- **A URL that never changes (recommended with the phone app):** quick
+  tunnels get a new URL on every restart, and phones that sign in through
+  the hub must then be given the new one. With a domain of your own, a
+  **named** Cloudflare tunnel keeps the address fixed:
 
   ```powershell
   .\bin\cloudflared.exe tunnel login
@@ -60,7 +60,8 @@ and click **+ Self-Register this device** so this PC appears in your fleet.
 
 ## Verify
 
-- `logs\public_url.txt` holds the current public URL once the tunnel is up.
+- `%USERPROFILE%\.vortex_public_url` holds the current public URL once the
+  tunnel is up.
 - From your phone on **cellular** (Wi-Fi off), open that URL, sign in, and
   control this PC — that proves the cross-network path end-to-end.
 

@@ -1048,6 +1048,7 @@ UNARY_OPS = {
 # Ops that stream chunks from agent to hub (sender-side).
 STREAM_OPS = {
     "read_file": op_read_file_stream,
+    "read_file_stream": op_read_file_stream,  # the name the phone app uses
     "camera_capture": op_camera_capture,
     "camera_stream": op_camera_stream,        # V5.0 M1: real-time MJPEG via Driver APK
     "screen_stream": op_screen_stream,        # V5.0 M2: real-time screen mirror via Driver APK
@@ -1205,8 +1206,11 @@ def _local_hosts() -> list:
 
 
 def _direct_info_msg() -> dict:
+    # `reusable`: this ticket lasts as long as the process, so the hub may
+    # list us in the peer directory with it (phones' tickets are one-shot).
     return {"type": "direct_info", "port": _DIRECT_PORT,
-            "hosts": _local_hosts(), "ticket": _DIRECT_TICKET}
+            "hosts": _local_hosts(), "ticket": _DIRECT_TICKET,
+            "reusable": True}
 
 
 async def _direct_handler(ws, *args) -> None:
@@ -1260,12 +1264,13 @@ def _ensure_direct_server() -> None:
 # `_direct_handler`) that the APK's `PeerClient` speaks, but it never
 # advertised itself, so a phone could not reach a PC / SBC / IoT box without
 # a hub relaying. That asymmetry broke "control any device from any other"
-# in the no-hub mesh. Here we close it: whenever Turso creds are known —
-# from the environment or pushed by a Turso-backed hub on `auth_ok` — we
-# publish + keep refreshing this device's row exactly like the APK does.
+# in the no-hub mesh. Here we close it, but ONLY with credentials the owner
+# put in this machine's environment. Agents without them (the normal case)
+# are listed by their hub instead: the database token gives full control of
+# every account, so it must not be handed out to devices.
 #
 # Schema + cadence mirror PeerRegistry.kt (rows stale after ~90 s; refresh
-# every 60 s; ticket is our existing one-shot direct ticket).
+# every 60 s).
 # ---------------------------------------------------------------------------
 _PEER_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS device_peers ("
@@ -1276,13 +1281,10 @@ _PEER_REFRESH_SEC = 60
 _peer_pub_started = False
 
 
-def _sync_creds(cfg: dict) -> tuple:
-    """Resolve (sync_url, sync_token) for the peer mesh. Env wins (lets a
-    relay/IoT box set it explicitly); otherwise the creds a Turso-backed
-    hub handed us on auth_ok. Returns (None, None) when no mesh is
-    configured — then we simply stay hub-only, same as before."""
-    url = (os.environ.get("VORTEX_SYNC_URL") or cfg.get("sync_url") or "").strip()
-    tok = (os.environ.get("VORTEX_SYNC_TOKEN") or cfg.get("sync_token") or "").strip()
+def _sync_creds() -> tuple:
+    """(sync_url, sync_token) from the environment, or (None, None)."""
+    url = os.environ.get("VORTEX_SYNC_URL", "").strip()
+    tok = os.environ.get("VORTEX_SYNC_TOKEN", "").strip()
     return (url, tok) if url and tok else (None, None)
 
 
@@ -1387,7 +1389,7 @@ def _ensure_peer_publisher(cfg: dict) -> None:
     global _peer_pub_started
     if _peer_pub_started or _DIRECT_PORT <= 0:
         return
-    url, tok = _sync_creds(cfg)
+    url, tok = _sync_creds()
     if not (url and tok):
         return
     _peer_pub_started = True
@@ -1461,28 +1463,12 @@ async def _connect_once(cfg: dict, base_url: str) -> Optional[bool]:
                     save_config(cfg)
             except Exception:
                 pass
-            # Mesh parity: a Turso-backed hub hands us the sync creds so we
-            # can publish ourselves to `device_peers` and be reachable
-            # peer-to-peer (e.g. phone -> this PC) with no hub in the data
-            # path — exactly like the Driver APK. Persist them so a later
-            # offline boot can still publish from cached creds.
-            try:
-                su = (ack_msg.get("sync_url") or "").strip()
-                st = (ack_msg.get("sync_token") or "").strip()
-                if su and st and (cfg.get("sync_url") != su
-                                  or cfg.get("sync_token") != st):
-                    cfg["sync_url"] = su
-                    cfg["sync_token"] = st
-                    save_config(cfg)
-            except Exception:
-                pass
             # V5.16: stand up the direct-connect server (once) and tell
             # the hub our reachable addresses + ticket so a browser on
             # the same LAN/mesh can bypass the hub for low latency.
+            # (The hub also lists us in the peer directory from this, so
+            # phones on the account can find us.)
             _ensure_direct_server()
-            # Driver-B11 parity: also advertise to the device_peers mesh so
-            # peers can dial us directly without any hub (starts once).
-            _ensure_peer_publisher(cfg)
             try:
                 await ws.send(json.dumps(_direct_info_msg()))
             except Exception:
@@ -1500,7 +1486,23 @@ async def _connect_once(cfg: dict, base_url: str) -> Optional[bool]:
         return None
 
 
+def _forget_cached_db_creds(cfg: dict) -> dict:
+    """V5.33-V5.42 hubs sent the database token to every agent, which stored
+    it in its config file. Remove any such copy."""
+    if "sync_url" in cfg or "sync_token" in cfg:
+        cfg.pop("sync_url", None)
+        cfg.pop("sync_token", None)
+        save_config(cfg)
+        print("==> Removed a database token left by an older version")
+    return cfg
+
+
 async def run_forever(cfg: dict) -> int:
+    # With database credentials in the environment (your own PC or relay) we
+    # can be found and dialled with no hub running, so don't wait for one.
+    if _sync_creds()[0]:
+        _ensure_direct_server()
+        _ensure_peer_publisher(cfg)
     backoff = 1.0
     while True:
         candidates = _candidate_urls(cfg)
@@ -1568,7 +1570,7 @@ def main() -> int:
                     and not os.environ.get("PAIRING_CODE"))
     try:
         cfg = ensure_paired(wait=selfreg_wait)
-        cfg = _apply_env_overrides(cfg)
+        cfg = _forget_cached_db_creds(_apply_env_overrides(cfg))
     except (KeyboardInterrupt, EOFError):
         print("\n== Pairing cancelled.", file=sys.stderr)
         return 1

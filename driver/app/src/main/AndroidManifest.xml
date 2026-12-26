@@ -89,7 +89,13 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.VortexDriver">
+        <!--
+          usesCleartextTraffic: direct device-to-device links on your own
+          network are ws://, which Android 9+ otherwise refuses. NetGuard.kt
+          keeps unencrypted traffic to private addresses only.
+        -->
 
         <!--
           B10: the launcher is now EntryActivity, a tiny no-UI router

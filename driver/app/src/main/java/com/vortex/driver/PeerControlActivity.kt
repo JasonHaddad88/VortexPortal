@@ -891,14 +891,7 @@ class PeerControlActivity : AppCompatActivity() {
         statusView.text = getString(R.string.peer_theft_busy)
         scope.launch(Dispatchers.IO) {
             val res = runCatching {
-                val cli = tursoClientFrom(this@PeerControlActivity)
-                    ?: throw RuntimeException("Turso not configured")
-                CommandQueue.ensureSchema(cli)
-                CommandQueue.enqueue(
-                    cli, deviceId, op, args,
-                    createdBy = Prefs.userId(this@PeerControlActivity)
-                        .takeIf { it > 0 }?.toString(),
-                )
+                Directory.enqueue(this@PeerControlActivity, deviceId, op, args)
             }
             withContext(Dispatchers.Main) {
                 res.onSuccess {

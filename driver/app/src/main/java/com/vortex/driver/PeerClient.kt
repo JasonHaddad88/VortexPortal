@@ -76,11 +76,9 @@ class PeerClient(private val ctx: Context) {
      * clear message.
      */
     suspend fun connectTo(deviceId: String): Boolean = withContext(Dispatchers.IO) {
-        val cli = tursoClientFrom(ctx) ?: throw RuntimeException("Database not configured.")
-        val peer = PeerRegistry.listFresh(cli)[deviceId]
+        val peer = Directory.listFresh(ctx)[deviceId]
             ?: throw RuntimeException(
-                "Peer is offline (no fresh device_peers row). " +
-                "Open the Vortex app on the target device so it can publish itself."
+                "That device is offline. Start Vortex on it and try again."
             )
         if (peer.hosts.isEmpty()) throw RuntimeException(
             "Peer published 0 hosts -- it may be on a network with no IPv4 LAN address."
@@ -90,8 +88,9 @@ class PeerClient(private val ctx: Context) {
         // needs a hub / mesh.
         for (host in peer.hosts) {
             val wsUrl = "ws://$host/ws/direct?ticket=${peer.ticket}"
-            Log.i(TAG, "peer dial -> $wsUrl")
-            val ok = tryHandshake(wsUrl)
+            if (!NetGuard.isAllowed(wsUrl)) continue
+            Log.i(TAG, "peer dial -> $host")
+            val ok = tryHandshake(wsUrl, peer.ticket)
             if (ok) return@withContext true
         }
         throw RuntimeException(
@@ -101,9 +100,11 @@ class PeerClient(private val ctx: Context) {
         )
     }
 
-    private suspend fun tryHandshake(wsUrl: String): Boolean {
+    // PCs check the ticket in our hello frame, phones the one in the URL.
+    // (It used to be cut out of the URL here with substringBefore("&", ""),
+    // which returns "" when there is no "&", so PCs refused every phone.)
+    private suspend fun tryHandshake(wsUrl: String, ticket: String): Boolean {
         val gate = CompletableDeferred<Boolean>()
-        val ticket = wsUrl.substringAfter("ticket=", "").substringBefore("&", "")
         // One listener handles both phases: until `connected` flips
         // true we only react to hello_ok / hello_fail; afterwards
         // every text + binary frame is routed to pendingUnary /
@@ -142,7 +143,7 @@ class PeerClient(private val ctx: Context) {
                 // Pre-handshake binary is undefined; drop silently.
             }
             override fun onFailure(s: WebSocket, t: Throwable, response: Response?) {
-                Log.w(TAG, "peer dial failure $wsUrl: ${t.javaClass.simpleName}: ${t.message}")
+                Log.w(TAG, "peer dial failure: ${t.javaClass.simpleName}: ${t.message}")
                 if (!gate.isCompleted) gate.complete(false)
                 // Wake awaiters; the user-facing message will say
                 // "connection lost".
@@ -232,8 +233,15 @@ class PeerClient(private val ctx: Context) {
         val msg = try { JSONObject(text) } catch (_: Throwable) { return }
         when (msg.optString("type")) {
             "response" -> {
-                val id = msg.optString("id"); val d = pendingUnary.remove(id) ?: return
-                d.complete(msg)
+                val id = msg.optString("id")
+                val d = pendingUnary.remove(id)
+                if (d != null) { d.complete(msg); return }
+                // A stream that failed before it started is answered this
+                // way too. Pass it on, or the screen waits forever.
+                if (!msg.optBoolean("ok", true)) {
+                    val h = streamHandlers.remove(id) ?: return
+                    try { h.onEnd(msg) } catch (_: Throwable) {}
+                }
             }
             "stream_chunk_header" -> {
                 pendingBinaryRid = msg.optString("id"); pendingBinaryHeader = msg

@@ -109,54 +109,48 @@ now controlling your PC from your phone. 🎉
 ## Path 2 — Add your phone as a controllable device
 
 Path 1 lets a phone *control* your PC through a browser. To make the
-**phone itself** controllable (and use the proper app), your phone and PC
-need to share one account. They do that through a small **free cloud
-database** — think of it as your account's shared address book that every
-device reads.
+**phone itself** controllable (and use the proper app), install the app and
+sign in to the same hub.
 
-### Step 1. Create your free cloud database (one time)
-
-1. Go to <https://turso.tech> and sign up (free tier is plenty).
-2. Create a **database** (any name).
-3. From the database's page, copy two things — keep them handy:
-   - the **Database URL** (looks like `libsql://your-db-xyz.turso.io`)
-   - an **auth token** (a long string — use the "Create token" / "Tokens"
-     option). If you only see a command-line way, the token is whatever
-     that command prints.
-
-   These two values are your account's **database link**.
-
-### Step 2. Tell your PC hub about the database
-
-1. In your dashboard (the Public URL), open the **Settings** page.
-2. Paste the **Database URL** into *Remote database URL* and the **auth
-   token** into *Remote database token*. Save.
-3. Stop the PowerShell window (click it, press **Ctrl + C**) and run
-   `.\serve.ps1` again so it reconnects using the shared database.
-4. Re-create / sign into your account if asked — now your account lives in
-   the shared database that the phone can also read.
-
-### Step 3. Install the phone app
+### Step 1. Install the phone app
 
 1. On the project's GitHub page, open the **Actions** tab → the latest
-   **Build Vortex Driver APK** run → download the **`app-debug.apk`**
-   file (it's under "Artifacts" at the bottom).
-2. Copy it to your phone and tap it to install. Android will ask you to
-   **allow installing from this source** — say yes.
+   **Build Vortex Driver APK** run → download **`vortex-driver-debug`**
+   (it's under "Artifacts" at the bottom) and unzip it.
+2. Copy the `.apk` file inside to your phone and tap it to install. Android
+   will ask you to **allow installing from this source** — say yes.
 
-### Step 4. Sign in on the phone
+### Step 2. Connect it to your hub
 
 1. Open the **Vortex Driver** app.
-2. If it asks for the database, paste the **same** Database URL + auth
-   token from Step 1. *(If your build already has them baked in, it skips
-   straight to sign-in.)*
-3. **Sign in** with the same username and password you made on the PC.
+2. Enter your hub's address: the **Public URL** from Path 1. Leave the
+   "Advanced" database fields empty. Tap **Save & continue**.
+3. **Sign in** with the username and password you made on the PC.
 4. Grant the permissions it asks for (notifications, and — when you first
    use them — screen sharing and accessibility). These let the phone be
    mirrored and controlled.
 
-Your phone now appears in your device list alongside your PC. You can
-control either from the other, or from any browser. ✅
+Your phone now appears in your device list alongside your PC, and you can
+control either from the other.
+
+> **The free Public URL changes whenever the hub restarts.** The phone then
+> needs the new one (menu → **Connection setup**). To avoid that, give your
+> hub a permanent address: see [Always-on](#make-it-always-on).
+
+### Optional: run more than one hub
+
+Hubs share accounts through a small free cloud database. You only need one
+if you want a second hub as a backup, or a cloud hub alongside your PC.
+
+1. Sign up at <https://turso.tech>, create a **database**, and copy its
+   **Database URL** (`libsql://…`) and an **auth token**.
+2. Give both to **each hub** (dashboard → **Settings**, or the setup guide in
+   [`deploy/README.md`](deploy/README.md)), then restart it.
+
+**Treat that token like a master password.** It gives full control of every
+account, so it belongs on your hubs only. Don't enter it on other people's
+phones or share it with people you invite; they just need the hub's address
+and their own login.
 
 ---
 
@@ -259,9 +253,8 @@ running the app — see [Always-on](#make-it-always-on). Cross-network needs
 that middleman running.
 
 **The Public URL changed after I restarted.**
-The free tunnel picks a new address each restart. Your devices follow it
-automatically, so usually you don't care. If you want a permanent address,
-see the "named tunnel" tip in
+The free tunnel picks a new address each restart. Enter the new one in the
+phone app (menu → **Connection setup**). For a permanent address, see the "named tunnel" tip in
 [`scripts/relay-windows/README.md`](scripts/relay-windows/README.md).
 
 **"Screen" works but typing/scrolling doesn't on a PC.**
@@ -294,9 +287,8 @@ re-run the command.
 - **Tunnel (Cloudflare)** — the trick that gives your home PC a public web
   address without changing any router settings. It's what prints the
   *Public URL*.
-- **Cloud database (Turso)** — your account's shared address book in the
-  cloud, so every device (PC + phone app) reads the same account and
-  device list. Free.
+- **Cloud database (Turso)** — optional. Lets several hubs share the same
+  accounts and device list. Free.
 - **Direct vs. relay** — on the **same Wi-Fi**, devices talk directly
   (fastest, no middleman). On **different networks**, they go through the
   relay.

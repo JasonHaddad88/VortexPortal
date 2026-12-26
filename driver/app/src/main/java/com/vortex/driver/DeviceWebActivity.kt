@@ -90,6 +90,9 @@ class DeviceWebActivity : AppCompatActivity() {
         if (hubHost.isBlank()) {
             showError("Hub URL has no host: $hubUrl"); return
         }
+        if (!NetGuard.isAllowed(hubUrl)) {
+            showError("Refusing to sign in over an unencrypted connection: $hubUrl"); return
+        }
         title = deviceName.ifBlank { getString(R.string.devweb_title) }
 
         with(b.web.settings) {
