@@ -36,25 +36,25 @@ object Prefs {
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
     // ---- B11: Turso DB credentials (Setup screen). ----
-    // V5.36: a user-saved value always wins; otherwise we fall back to the
-    // DEFAULT account database link baked in at build time
-    // (BuildConfig.DEFAULT_SYNC_*). With a default baked, a fresh install
-    // is already "configured" -> EntryActivity skips Setup and the user
-    // just signs in. No default baked -> these stay null and the classic
-    // manual Setup flow is unchanged.
+    // Only set on phones that connect to the database directly. Those hold
+    // its token; everyone else signs in through a hub (V5.43).
     fun tursoUrl(ctx: Context): String? =
         prefs(ctx).getString(K_TURSO_URL, null)?.takeIf { it.isNotBlank() }
-            ?: BuildConfig.DEFAULT_SYNC_URL.takeIf { it.isNotBlank() }
     fun tursoToken(ctx: Context): String? =
         prefs(ctx).getString(K_TURSO_TOKEN, null)?.takeIf { it.isNotBlank() }
-            ?: BuildConfig.DEFAULT_SYNC_TOKEN.takeIf { it.isNotBlank() }
     fun isTursoConfigured(ctx: Context): Boolean =
-        !tursoUrl(ctx).isNullOrBlank() && !tursoToken(ctx).isNullOrBlank()
-    /** True when the effective DB link comes from the baked default rather
-     *  than a value the user pasted (lets Setup show "using default"). */
-    fun usingDefaultTurso(ctx: Context): Boolean =
-        prefs(ctx).getString(K_TURSO_URL, null).isNullOrBlank() &&
-        BuildConfig.DEFAULT_SYNC_URL.isNotBlank()
+        tursoUrl(ctx) != null && tursoToken(ctx) != null
+
+    /** Can this phone reach an account at all yet (hub or database)? */
+    fun isConnectionConfigured(ctx: Context): Boolean =
+        isTursoConfigured(ctx) || !bootstrapUrl(ctx).isNullOrBlank()
+
+    /** Every hub address we know, the user's own choice first. */
+    fun hubUrls(ctx: Context): List<String> =
+        (listOfNotNull(bootstrapUrl(ctx)) + nodes(ctx))
+            .map { it.trim().trimEnd('/') }
+            .filter { NetGuard.isAllowed(it) }
+            .distinct()
 
     fun saveTurso(ctx: Context, url: String, token: String) {
         prefs(ctx).edit()
@@ -82,7 +82,7 @@ object Prefs {
     // heartbeats its current cloudflared URL into, so the APK can
     // follow a rotating quick-tunnel URL without user intervention.
     fun relayUrl(ctx: Context): String? =
-        relayUrlManual(ctx) ?: relayUrlDiscovered(ctx)
+        relayUrlManual(ctx) ?: relayUrlDiscovered(ctx) ?: hubUrls(ctx).firstOrNull()
 
     /** The URL the user explicitly typed in Setup. Null when blank. */
     fun relayUrlManual(ctx: Context): String? =
@@ -140,7 +140,8 @@ object Prefs {
     fun accountToken(ctx: Context): String? =
         prefs(ctx).getString(K_ACCOUNT_TOKEN, null)
     fun bootstrapUrl(ctx: Context): String? =
-        prefs(ctx).getString(K_BOOTSTRAP_URL, null)
+        prefs(ctx).getString(K_BOOTSTRAP_URL, null)?.takeIf { it.isNotBlank() }
+            ?: BuildConfig.DEFAULT_HUB_URL.takeIf { it.isNotBlank() }
 
     fun saveBootstrap(ctx: Context, accountToken: String, hubUrl: String) {
         prefs(ctx).edit()

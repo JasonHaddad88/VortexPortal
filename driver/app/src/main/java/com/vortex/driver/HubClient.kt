@@ -261,11 +261,9 @@ class HubClient(
     }
 
     private fun candidateUrls(): List<String> {
-        val seen = LinkedHashSet<String>()
-        Prefs.bootstrapUrl(ctx)?.takeIf { it.isNotBlank() }
-            ?.let { seen += it.trimEnd('/') }
-        Prefs.nodes(ctx).forEach { seen += it.trimEnd('/') }
-        return seen.toList()
+        // Drops plain http:// hubs outside the local network: the first
+        // thing we send is this device's token.
+        return Prefs.hubUrls(ctx)
     }
 
     companion object {

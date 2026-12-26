@@ -84,6 +84,11 @@ class EnrollActivity : AppCompatActivity() {
             setStatus("Hub URL must start with http:// or https://", err = true)
             return
         }
+        if (!NetGuard.isAllowed(hubUrl)) {
+            setStatus("Use an https:// address. Plain http:// only works on your own network.",
+                      err = true)
+            return
+        }
         setBusy(true)
         setStatus("Enrolling…", err = false)
         // Stash bootstrap immediately so a network-failure retry doesn't

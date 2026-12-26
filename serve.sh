@@ -173,6 +173,9 @@ if [ "$MODE" = "hub" ]; then
     echo "==> Starting Vortex Hub on 127.0.0.1:$APP_PORT"
     # Use `python -m uvicorn` instead of the `uvicorn` shim -- same reason
     # we use `python -m pip` above (Termux doesn't always create the shim).
+    # Cloudflare always overwrites this header, so the login limiter can
+    # trust it (a visitor can fill in X-Forwarded-For themselves).
+    export VORTEX_CLIENT_IP_HEADER="${VORTEX_CLIENT_IP_HEADER:-cf-connecting-ip}"
     nohup "$VPY" -m uvicorn hub.app:app \
         --host 127.0.0.1 --port "$APP_PORT" \
         --proxy-headers --forwarded-allow-ips='*' \

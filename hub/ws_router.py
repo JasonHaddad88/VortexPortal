@@ -150,6 +150,9 @@ class AgentConnection:
                 "port": msg.get("port"),
                 "hosts": msg.get("hosts") or [],
                 "ticket": msg.get("ticket"),
+                # True from agents whose ticket survives many connections.
+                # Phones use one-shot tickets and publish their own.
+                "reusable": msg.get("reusable") is True,
             }
             return
         if mtype == "response":

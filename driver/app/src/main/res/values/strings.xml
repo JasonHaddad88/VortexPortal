@@ -73,7 +73,7 @@
          paste flow above stays as an "advanced" link for QR-deep-link
          scans and headless setups. -->
     <string name="signin_title">Sign in to Vortex</string>
-    <string name="signin_subtitle">Sign in to your Vortex account. This device joins your peer network — every device can control every other device on the same account, no central hub.</string>
+    <string name="signin_subtitle">Sign in to your Vortex account. This phone joins your devices, and every device on the account can control the others.</string>
     <string name="signin_label_hub_url">Hub URL (any reachable node)</string>
     <string name="signin_hint_hub_url">https://your-hub.trycloudflare.com</string>
     <string name="signin_label_username">Username</string>
@@ -113,22 +113,24 @@
     <!-- B11: direct Turso backend (no hub server). The APK reads/writes
          the same users + devices tables the webapp uses; setup is just
          pasting the Turso URL and a token. -->
-    <string name="setup_title">Connect your database</string>
-    <string name="setup_subtitle">Vortex stores accounts and devices in a Turso database that every device of yours can read directly. Paste your database URL and a token to continue — no server in the middle.</string>
+    <string name="setup_title">Connect to your hub</string>
+    <string name="setup_subtitle">Enter the web address of your Vortex hub: the Public URL it shows when it starts. Then sign in with your usual username and password.</string>
     <string name="setup_label_url">Database URL</string>
     <string name="setup_hint_url">libsql://your-db.turso.io</string>
     <string name="setup_label_token">Database token</string>
     <string name="setup_hint_token">paste the JWT from `turso db tokens create`</string>
     <string name="setup_btn_save">Save &amp; continue</string>
     <string name="setup_btn_test">Test connection</string>
-    <string name="setup_help">Tip: create a free Turso database at turso.tech, then run `turso db tokens create &lt;db&gt;` to mint a token. Both values are stored only on this phone (private SharedPreferences).</string>
+    <string name="setup_help">Free trycloudflare.com addresses change whenever the hub restarts. If that happens, enter the new one here, or give your hub a permanent address.</string>
 
     <!-- B11.4: optional relay URL for cross-network control. -->
-    <string name="setup_label_relay">Relay server URL (optional)</string>
-    <string name="setup_hint_relay">Leave blank to auto-discover</string>
-    <string name="setup_relay_help">Without a relay, devices can only control each other on the SAME Wi-Fi. To control across networks, run a Vortex hub somewhere reachable (Cloudflare Tunnel, $4/mo VM, etc.) pointed at the SAME database above.\n\nLeave this blank to AUTO-DISCOVER from the database — any running hub publishes its current URL there, so a rotating Cloudflare quick-tunnel URL on a Termux self-host just works. Fill it in only to pin a specific URL.</string>
+    <string name="setup_label_advanced">Advanced: direct database access</string>
+    <string name="setup_advanced_help">Most people should leave these empty. The database token gives full control of every account, so only enter it on phones that belong to the hub\'s owner.</string>
+    <string name="setup_label_relay">Hub address</string>
+    <string name="setup_hint_relay">https://your-hub.example</string>
+    <string name="setup_relay_help">On your own Wi-Fi an address like http://192.168.1.5:8000 also works if the hub listens there.</string>
     <string name="peer_falling_back_to_relay">Direct LAN connect failed — switching to relay…</string>
-    <string name="peer_connect_failed_no_relay">Couldn\'t reach this device on the LAN, and no relay URL is configured. Add one in Setup to control devices on other networks. (Direct error: %1$s)</string>
+    <string name="peer_connect_failed_no_relay">Couldn\'t reach this device on your network, and no hub address is set. Add one in Connection setup to control devices from anywhere. (%1$s)</string>
 
     <!-- B11.5: native file browser tab. -->
     <string name="peer_tab_files">Files</string>
@@ -187,8 +189,8 @@
     <string name="peer_theft_wake_held">Wake-lock: held (best-effort).</string>
     <string name="peer_theft_wake_on">Hold wake-lock</string>
     <string name="peer_theft_wake_off">Release wake-lock</string>
-    <string name="signin_open_setup">Database setup</string>
-    <string name="dashboard_db_setup">Database setup</string>
+    <string name="signin_open_setup">Connection setup</string>
+    <string name="dashboard_db_setup">Connection setup</string>
 
     <!-- B11.3: in-app per-device viewer. -->
     <string name="peer_tab_screen">Screen</string>

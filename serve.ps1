@@ -95,6 +95,17 @@ Write-Host "==> Python: $python ($(& $python --version 2>&1))"
 # Venv
 # ---------------------------------------------------------------------------
 $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
+# A venv only points at the Python it was made with. After that Python is
+# upgraded or removed, python.exe is still there but can't start, so test it
+# rather than just looking for the file.
+if ((Test-Path $VenvPython) -and
+    (Invoke-NativeQuiet $VenvPython @("-c", "pass")) -ne 0) {
+    Write-Host "==> The venv's Python is gone; rebuilding $VenvDir" -ForegroundColor Yellow
+    if ((Invoke-NativeStreaming $python @("-m", "venv", "--clear", $VenvDir)) -ne 0) {
+        Write-Host "venv rebuild failed" -ForegroundColor Red
+        exit 1
+    }
+}
 if (-not (Test-Path $VenvPython)) {
     Write-Host "==> Creating venv at $VenvDir"
     if ((Invoke-NativeStreaming $python @("-m", "venv", $VenvDir)) -ne 0) {
@@ -190,6 +201,9 @@ public static extern uint SetThreadExecutionState(uint esFlags);
 # Start uvicorn
 # ---------------------------------------------------------------------------
 Write-Host "==> Starting Vortex Hub on 127.0.0.1:$AppPort"
+# Cloudflare always overwrites this header, so the login limiter can trust it
+# (unlike X-Forwarded-For, which a visitor can fill in themselves).
+if (-not $env:VORTEX_CLIENT_IP_HEADER) { $env:VORTEX_CLIENT_IP_HEADER = "cf-connecting-ip" }
 $uvicornArgs = @(
     "-m", "uvicorn", "hub.app:app",
     "--host", "127.0.0.1", "--port", $AppPort,
@@ -263,7 +277,9 @@ for ($i = 0; $i -lt 60; $i++) {
 $PublicUrlFile = if ($env:VORTEX_PUBLIC_URL_FILE) { $env:VORTEX_PUBLIC_URL_FILE } `
     else { Join-Path $env:USERPROFILE ".vortex_public_url" }
 if ($publicUrl) {
-    try { Set-Content -Path $PublicUrlFile -Value $publicUrl -NoNewline -Encoding utf8 } catch {}
+    # Not Set-Content -Encoding utf8: Windows PowerShell 5.1 prepends a
+    # byte-order mark, which corrupted the address phones look up.
+    try { [IO.File]::WriteAllText($PublicUrlFile, $publicUrl) } catch {}
 }
 
 # Try to detect a usable LAN IP (best effort)

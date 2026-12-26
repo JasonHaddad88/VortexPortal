@@ -24,12 +24,30 @@ import java.util.UUID
 object Auth {
 
     sealed class Result {
-        data class Ok(val userId: Long, val username: String, val isAdmin: Boolean) : Result()
+        /** [hubSession] is set when signing in through a hub. */
+        data class Ok(
+            val userId: Long, val username: String, val isAdmin: Boolean,
+            val hubSession: HubApi.Session? = null,
+        ) : Result()
         data class Err(val message: String) : Result()
+    }
+
+    private inline fun viaHub(ctx: Context, call: (String) -> HubApi.Session): Result {
+        val hub = Prefs.bootstrapUrl(ctx)
+            ?: return Result.Err("No hub address is set. Open Connection setup.")
+        return try {
+            val s = call(hub)
+            Result.Ok(s.userId, s.username, s.isAdmin, s)
+        } catch (e: Exception) {
+            Result.Err(e.message ?: e.javaClass.simpleName)
+        }
     }
 
     suspend fun signIn(ctx: Context, username: String, password: String): Result =
         withContext(Dispatchers.IO) {
+            if (!Prefs.isTursoConfigured(ctx)) {
+                return@withContext viaHub(ctx) { HubApi.signIn(it, username.trim(), password) }
+            }
             val client = clientOrFail(ctx) ?: return@withContext Result.Err(
                 "Database not configured. Open Setup and add your Turso URL + token."
             )
@@ -69,6 +87,11 @@ object Auth {
         password: String,
         inviteCode: String,
     ): Result = withContext(Dispatchers.IO) {
+        if (!Prefs.isTursoConfigured(ctx)) {
+            return@withContext viaHub(ctx) {
+                HubApi.register(it, username.trim(), password, inviteCode.trim())
+            }
+        }
         val client = clientOrFail(ctx) ?: return@withContext Result.Err(
             "Database not configured. Open Setup and add your Turso URL + token."
         )
@@ -159,7 +182,13 @@ object Auth {
         ctx: Context,
         ownerId: Long,
         deviceName: String,
+        hubSession: HubApi.Session? = null,
     ): String? = withContext(Dispatchers.IO) {
+        if (hubSession != null) {
+            val hub = Prefs.bootstrapUrl(ctx) ?: return@withContext null
+            return@withContext HubApi.ensureEnrolled(
+                ctx, hub, hubSession, deviceName.ifBlank { Build.MODEL ?: "Android" })
+        }
         val client = clientOrFail(ctx) ?: return@withContext null
 
         val existingId = Prefs.deviceId(ctx)

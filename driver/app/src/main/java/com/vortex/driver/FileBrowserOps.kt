@@ -44,8 +44,11 @@ object FileBrowserOps {
     fun register(ctx: Context, dispatcher: OpDispatcher) {
         dispatcher.register("stat") { args -> opStat(ctx, args) }
         dispatcher.register("list_dir") { args -> opListDir(ctx, args) }
-        dispatcher.registerStream("read_file_stream") { args, sink ->
-            opReadFileStream(ctx, args, sink)
+        // Phones ask for "read_file_stream", hubs for "read_file".
+        for (op in listOf("read_file_stream", "read_file")) {
+            dispatcher.registerStream(op) { args, sink ->
+                opReadFileStream(ctx, args, sink)
+            }
         }
     }
 

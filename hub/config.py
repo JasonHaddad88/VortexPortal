@@ -195,6 +195,12 @@ class Config:
             except OSError:
                 pass  # no-op on Windows / restricted FS
 
+    def clear(self, key: str) -> None:
+        """Forget a stored value, secrets included. set_many() can't do this:
+        it reads a blank secret as 'keep the existing one'."""
+        with self._lock:
+            self._file.pop(key, None)
+
     def public_view(self) -> List[Dict[str, Any]]:
         """Render-safe view for the Settings page: secrets masked, never
         the raw value. One dict per known key."""

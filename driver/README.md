@@ -68,6 +68,7 @@ Future milestones, in order:
 | **B11.13** | Audio-only stream op (`audio_stream` — no video encoder runs, ~16 KB/s vs ~250 KB/s for H.264; "🎵 Audio only" toggle on both viewers) | _shipped_ |
 | **B11.15** | Queued commands for offline peers (Turso `device_commands` table; peer polls every 30s + on service start; whitelist `keepawake` / `location_once` / `play_sound`; "Find my phone" alarm + 📨 Queue buttons on Theft tab) | _shipped_ |
 | **B11.16** | Hub URL auto-discovery (`HubDiscovery` pulls from Turso `node_endpoints` every 60s; rotating Cloudflare quick-tunnel URLs become invisible to clients); Termux:Boot autostart script + README "Self-host on Termux" walkthrough | _shipped_ |
+| **0.29** | Sign in through a hub, so the phone no longer needs the database token (`HubApi`, `Directory`); direct links allowed on the local network (`NetGuard`); phone → PC ticket fixed | built in CI, not yet tried on a phone |
 
 ### B1: standalone Vortex-client role (no Termux required)
 

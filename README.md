@@ -191,6 +191,11 @@ track today — that's a future Opus-over-WS delta).
 
 ## Cross-network control (Driver-B11.4): run your own relay
 
+> **V5.43:** the phone app now signs in through a hub and only needs its
+> address. The direct-database mode described here still works, but the
+> phone then holds the database token, which gives **full control of every
+> account**. Use it only on phones belonging to the hub's owner.
+
 In the **Turso-direct** model (Driver-B11) the APK reads/writes
 accounts + devices directly to Turso, so on the **same Wi-Fi** every
 device finds every other device peer-to-peer with no server in the

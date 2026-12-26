@@ -58,7 +58,8 @@ Start-ScheduledTask -TaskName $TaskName
 Write-Host ""
 Write-Host "Done -- this PC is now your always-on relay + a controllable device." -ForegroundColor Green
 Write-Host "  - Starts automatically at every logon; restarts itself if it crashes."
-Write-Host "  - Logs + public URL: $RepoDir\logs (public_url.txt once the tunnel is up)."
+Write-Host "  - Logs: $RepoDir\logs"
+Write-Host "  - Public URL (once the tunnel is up): $env:USERPROFILE\.vortex_public_url"
 Write-Host "  - Your phone auto-discovers the URL -- no per-device setup."
 Write-Host ""
 Write-Host "To survive a full REBOOT with nobody present, enable auto sign-in:" -ForegroundColor Yellow

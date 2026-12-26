@@ -16,6 +16,7 @@ Env vars:
 
 import asyncio
 import base64
+import ipaddress
 import json
 import os
 import platform
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import (
-    APIRouter, Depends, FastAPI, Form, HTTPException, Request, Response,
+    APIRouter, Body, Depends, FastAPI, Form, HTTPException, Request, Response,
     WebSocket, WebSocketDisconnect, status,
 )
 from fastapi.responses import (
@@ -82,6 +83,13 @@ def _reinit_db() -> None:
     in-memory + on disk; db.init() re-selects the backend and re-runs
     schema + migrate. Safe on a fresh node: nothing in flight."""
     _init_db_from_config()
+
+
+def _db_degraded() -> bool:
+    """A shared database is configured but we're running on the local
+    fallback because it couldn't be reached. "No accounts" then says nothing
+    about whether this hub is really unclaimed."""
+    return bool(config.get("VORTEX_SYNC_URL")) and not db.is_remote()
 
 
 def _public_url_override() -> str:
@@ -213,11 +221,17 @@ async def _db_sync_loop():
     libSQL's sync() does a blocking network round-trip.
     """
     loop = asyncio.get_event_loop()
+    tick = 0
     while True:
         try:
+            # V5.43: if the shared database was down at boot we're on an
+            # empty local file. Keep trying to get back to the real one.
+            if tick % 3 == 2 and _db_degraded():
+                await loop.run_in_executor(None, _init_db_from_config)
             await loop.run_in_executor(None, db.sync)
         except Exception:
             pass
+        tick += 1
         await asyncio.sleep(10)
 
 
@@ -225,7 +239,12 @@ async def _node_heartbeat_loop():
     """V5.9: publish this node's reachable URL into the shared DB every
     30 s so agents can discover where to connect (no hand-set HUB_URL).
     Skips silently until we know our public URL."""
+    loop = asyncio.get_event_loop()
     while True:
+        for _did in list(ws_router.registry.online_ids()):
+            _conn = ws_router.registry.get(_did)
+            if _conn is not None:
+                await loop.run_in_executor(None, _publish_peer, _conn)
         try:
             url = _resolve_public_url()
             if url:
@@ -241,6 +260,40 @@ async def _node_heartbeat_loop():
         except Exception:
             pass
         await asyncio.sleep(30)
+
+
+def _peer_hosts(hosts, port) -> list:
+    """Validate a device's advertised addresses -> ["ip:port", ...]. Other
+    devices on the account dial these, so accept literal IPs only."""
+    out = []
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return out
+    if not 1 <= port <= 65535 or not isinstance(hosts, list):
+        return out
+    for h in hosts[:16]:
+        try:
+            ip = ipaddress.IPv4Address(str(h).strip())
+        except ValueError:
+            continue
+        if not (ip.is_loopback or ip.is_unspecified or ip.is_multicast):
+            out.append(f"{ip}:{port}")
+    return out
+
+
+def _publish_peer(conn) -> None:
+    """V5.43: list a connected PC in the peer directory for it, so it never
+    needs database access of its own. Best-effort."""
+    di = conn.direct_info or {}
+    hosts = _peer_hosts(di.get("hosts"), di.get("port"))
+    if not di.get("reusable") or not di.get("ticket") or not hosts:
+        return
+    try:
+        db.publish_peer(conn.device_id, hosts, int(di["port"]),
+                        str(di["ticket"])[:200])
+    except Exception:
+        pass
 
 
 @app.get("/health")
@@ -291,8 +344,10 @@ def _public_url_file() -> str:
     p = (os.environ.get("VORTEX_PUBLIC_URL_FILE")
          or os.path.expanduser("~/.vortex_public_url"))
     try:
-        return Path(p).read_text(encoding="utf-8").strip().rstrip("/")
-    except OSError:
+        # utf-8-sig: Windows PowerShell 5.1 writes a byte-order mark, which
+        # made the URL start with an invisible character that phones reject.
+        return Path(p).read_text(encoding="utf-8-sig").strip().rstrip("/")
+    except (OSError, ValueError):
         return ""
 
 
@@ -426,7 +481,7 @@ def login_post(
     password: str = Form(...),
     next: str = Form("/"),
 ):
-    retry = auth.rate_check(request)
+    retry = auth.rate_check(request, username)
     if retry > 0:
         return HTMLResponse(
             templates.login_page(
@@ -437,12 +492,12 @@ def login_post(
         )
     user = db.get_user_by_username(username.strip())
     if not user or not db.verify_password(password, user["password_hash"]):
-        auth.rate_record_fail(request)
+        auth.rate_record_fail(request, username)
         return HTMLResponse(
             templates.login_page(error="Invalid credentials", next_url=next or "/"),
             status_code=401,
         )
-    auth.rate_clear(request)
+    auth.rate_clear(request, username)
     response = RedirectResponse(url=next or "/", status_code=303)
     auth.login(response, user["id"])
     return response
@@ -460,6 +515,7 @@ def logout(request: Request, response: Response):
 def register_get(request: Request, invite: str = ""):
     if auth.current_user_optional(request) is not None:
         return RedirectResponse(url="/", status_code=303)
+    _refuse_if_db_down(request)
     if db.user_count() == 0:
         # Bootstrap: first user always allowed regardless of mode.
         return HTMLResponse(templates.first_run_page())
@@ -481,6 +537,7 @@ def register_post(
     password: str = Form(...),
     password2: str = Form(...),
 ):
+    _refuse_if_db_down(request)
     is_bootstrap = (db.user_count() == 0)
     invite = invite.strip()
     username = username.strip()
@@ -791,7 +848,8 @@ async def api_session_enroll(request: Request,
 # uses -- this is just a JSON surface over the existing logic, not
 # a parallel auth path.
 @app.get("/api/registration-mode")
-def api_registration_mode():
+def api_registration_mode(request: Request):
+    _refuse_if_db_down(request)
     n = db.user_count()
     # Bootstrap (first user) overrides the mode entirely -- always allowed.
     mode = "invite" if n == 0 else config.registration_mode()
@@ -809,6 +867,7 @@ async def api_session_register(request: Request, response: Response):
     username = str(body.get("username", "")).strip()
     password = str(body.get("password", ""))
 
+    _refuse_if_db_down(request)
     is_bootstrap = (db.user_count() == 0)
     mode = "invite" if is_bootstrap else config.registration_mode()
     if mode == "closed":
@@ -840,7 +899,30 @@ async def api_session_register(request: Request, response: Response):
     # Set the session cookie on the JSON response so the same client
     # can immediately POST /api/session-enroll without a second /login.
     auth.login(response, user_id)
-    return {"ok": True, "username": username, "is_admin": is_bootstrap}
+    return {"ok": True, "user_id": user_id, "username": username,
+            "is_admin": is_bootstrap}
+
+
+@app.post("/api/session-login")
+def api_session_login(request: Request, response: Response,
+                      body: dict = Body(...)):
+    """V5.43: JSON twin of POST /login for the phone app, sharing the same
+    rate limits. Sets the session cookie /api/session-enroll needs."""
+    username = str(body.get("username", "")).strip()
+    password = str(body.get("password", ""))
+    retry = auth.rate_check(request, username)
+    if retry > 0:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed attempts; retry in {int(retry)}s")
+    user = db.get_user_by_username(username)
+    if not user or not db.verify_password(password, user["password_hash"]):
+        auth.rate_record_fail(request, username)
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    auth.rate_clear(request, username)
+    auth.login(response, user["id"])
+    return {"ok": True, "user_id": user["id"], "username": user["username"],
+            "is_admin": bool(user["is_admin"])}
 
 
 @app.get("/api/nodes")
@@ -855,6 +937,7 @@ async def api_nodes(request: Request):
            or request.query_params.get("device_id") or "").strip()
     tok = (request.headers.get("x-vortex-token")
            or request.query_params.get("token") or "")
+    _refuse_if_db_down(request)
     if not did or db.authenticate_device(did, tok) is None:
         raise HTTPException(status_code=403, detail="Invalid device credentials")
     return {"nodes": _live_node_urls(request)}
@@ -874,6 +957,7 @@ async def api_account_devices(request: Request):
            or request.query_params.get("device_id") or "").strip()
     tok = (request.headers.get("x-vortex-token")
            or request.query_params.get("token") or "")
+    _refuse_if_db_down(request)
     auth_dev = db.authenticate_device(did, tok) if did else None
     if auth_dev is None:
         raise HTTPException(status_code=403, detail="Invalid device credentials")
@@ -900,6 +984,82 @@ async def api_account_devices(request: Request):
     }
 
 
+# ---------------------------------------------------------------------------
+# V5.43: what the phone app needs from the database, without the database.
+# It used to hold the database token, which gives full control of EVERY
+# account. These endpoints take the device's own credentials instead and only
+# ever touch devices on that device's account.
+# ---------------------------------------------------------------------------
+_QUEUE_OPS = ("keepawake", "location_once", "play_sound")   # = CommandQueue.kt
+
+
+def _require_device(request: Request) -> dict:
+    did = (request.headers.get("x-vortex-device") or "").strip()
+    tok = request.headers.get("x-vortex-token") or ""
+    _refuse_if_db_down(request)     # a 403 would read as "device removed"
+    dev = db.authenticate_device(did, tok) if did and tok else None
+    if dev is None:
+        raise HTTPException(status_code=403, detail="Invalid device credentials")
+    return dev
+
+
+@app.get("/api/account/peers")
+def api_account_peers(request: Request):
+    dev = _require_device(request)
+    return {"peers": db.peers_for_owner(dev["owner_id"])}
+
+
+@app.post("/api/device/peer")
+def api_device_peer(request: Request, body: dict = Body(...)):
+    """A device lists (or, with no hosts, delists) its own address."""
+    dev = _require_device(request)
+    if body.get("hosts") == []:
+        db.remove_peer(dev["id"])
+        return {"ok": True}
+    port = body.get("port")
+    hosts = _peer_hosts(body.get("hosts"), port)
+    ticket = str(body.get("ticket") or "")[:200]
+    if not hosts or not ticket:
+        raise HTTPException(status_code=400,
+                            detail="hosts, port and ticket are required")
+    db.publish_peer(dev["id"], hosts, int(port), ticket)
+    return {"ok": True}
+
+
+@app.post("/api/account/commands")
+def api_account_commands(request: Request, body: dict = Body(...)):
+    """Queue a command for a device on the same account."""
+    dev = _require_device(request)
+    target = str(body.get("device_id") or "")
+    op = str(body.get("op") or "")
+    args = body.get("args") or {}
+    if op not in _QUEUE_OPS or not isinstance(args, dict):
+        raise HTTPException(status_code=400, detail="Command can't be queued")
+    if db.get_device_for_user(target, dev["owner_id"]) is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+    db.enqueue_command(target, op, args, str(dev["owner_id"]))
+    return {"ok": True}
+
+
+@app.get("/api/device/commands")
+def api_device_commands(request: Request):
+    dev = _require_device(request)
+    return {"commands": db.pending_commands(dev["id"])}
+
+
+@app.post("/api/device/commands/{command_id}/done")
+def api_device_command_done(command_id: int, request: Request,
+                            body: dict = Body(...)):
+    dev = _require_device(request)
+    result = body.get("result")
+    error = body.get("error")
+    ok = db.finish_command(
+        command_id, dev["id"],
+        json.dumps(result)[:8000] if result is not None else None,
+        str(error)[:500] if error else None)
+    return {"ok": ok}
+
+
 # V5.27 / Driver-B9: device-to-session auth bridge. The Vortex Driver
 # APK has the device's (id, token) but no hub-session cookie, and
 # the hub's per-device manage page is session-authed. This endpoint
@@ -923,6 +1083,7 @@ async def api_device_session(request: Request, response: Response):
            or request.query_params.get("device_id") or "").strip()
     tok = (request.headers.get("x-vortex-token")
            or request.query_params.get("token") or "")
+    _refuse_if_db_down(request)
     dev = db.authenticate_device(did, tok) if did else None
     if dev is None:
         raise HTTPException(status_code=403, detail="Invalid device credentials")
@@ -1540,8 +1701,15 @@ def _hub_status(request: Request) -> dict:
         "public_url": _hub_public_url(request),
         "env_files": _ENV_FILES,
         "config_path": str(config.path),
-        "users": db.user_count(),
+        "users": _user_count_or_zero(),
     }
+
+
+def _user_count_or_zero() -> int:
+    try:
+        return db.user_count()
+    except Exception:
+        return 0      # the page must still render so the DB can be fixed
 
 
 @app.get("/settings", response_class=HTMLResponse)
@@ -1561,8 +1729,33 @@ async def settings_save(request: Request,
     # also filters, but be explicit.
     values = {k: str(v) for k, v in form.items() if k.startswith("VORTEX_")
               or k in ("APP_PORT", "CLOUDFLARE_TUNNEL_TOKEN")}
+    _forget_token_if_url_changes(values)
     config.set_many(values)
     return RedirectResponse(url="/settings?saved=1", status_code=303)
+
+
+def _same_db_url(a: str, b: str) -> bool:
+    return (db._turso_http_url(a).lower() == db._turso_http_url(b).lower())
+
+
+def _forget_token_if_url_changes(values: dict) -> None:
+    """The stored database token belongs to the stored URL. Never carry it
+    over to a different server just because the token field was left blank."""
+    url = values.get("VORTEX_SYNC_URL")
+    if (url is not None and not values.get("VORTEX_SYNC_TOKEN")
+            and not _same_db_url(url, config.get("VORTEX_SYNC_URL"))):
+        config.clear("VORTEX_SYNC_TOKEN")
+
+
+def _probe_token(url: str, given: str) -> str:
+    """Token for a connection test: the typed one, or the stored one only
+    when testing the very server it's already stored for."""
+    if given:
+        return given
+    stored = config.get("VORTEX_SYNC_URL")
+    if stored and _same_db_url(url, stored):
+        return config.get("VORTEX_SYNC_TOKEN")
+    return ""
 
 
 async def _run_db_probe(url: str, token: str):
@@ -1618,7 +1811,7 @@ async def settings_test_db(request: Request,
     currently-stored one (so 'just checking the URL' needs no re-paste)."""
     body = await request.json()
     url = str(body.get("url", "")).strip()
-    token = str(body.get("token", "")).strip() or config.get("VORTEX_SYNC_TOKEN")
+    token = _probe_token(url, str(body.get("token", "")).strip())
     ok, msg = await _run_db_probe(url, token)
     return JSONResponse({"ok": ok, ("message" if ok else "error"): msg})
 
@@ -1635,18 +1828,52 @@ async def settings_test_db(request: Request,
 # remote resolved, or an admin was created) /setup self-locks and only
 # the admin Settings tab can change config from then on.
 #
-# No new attack surface: a brand-new hub with zero users already lets
-# anyone hit /register and create the first admin — same bootstrap
-# window. Lock it down by completing setup promptly.
+# A brand-new hub with zero users already lets anyone hit /register and
+# create the first admin — same bootstrap window. Complete setup promptly.
+#
+# V5.43: a database ERROR is not "unconfigured". While a configured database
+# is failing, setup and first-admin creation are open only from the hub
+# machine itself; before, any visitor could use an outage to take over the
+# hub or have it send its database token to a server of their choosing.
 # ---------------------------------------------------------------------------
-def _setup_open() -> bool:
+_PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-real-ip",
+                  "forwarded", "via", "cf-connecting-ip", "cf-ray",
+                  "fly-client-ip")
+
+
+def _is_local_operator(request: Request) -> bool:
+    """Someone at the hub machine using a loopback URL. Tunnel and proxy
+    traffic also arrives from 127.0.0.1, but always carries a forwarding
+    header; the Host/Origin checks stop other websites open in the
+    operator's browser from reaching this."""
+    if any(h in request.headers for h in _PROXY_HEADERS):
+        return False
+    # (_is_loopback_host("") is True, so check for missing values first.)
+    if not request.client or not _is_loopback_host(request.client.host):
+        return False
+    host = request.headers.get("host", "")
+    if not host or not _is_loopback_host(host):
+        return False
+    origin = request.headers.get("origin")
+    return origin is None or _is_loopback_host(origin.split("://", 1)[-1])
+
+
+def _refuse_if_db_down(request: Request) -> None:
+    if _db_degraded() and not _is_local_operator(request):
+        raise HTTPException(
+            status_code=503,
+            detail="This hub can't reach its database right now. "
+                   "Try again in a minute.")
+
+
+def _setup_open(request: Request) -> bool:
     """Setup is editable only on an unconfigured node (no accounts yet)."""
     try:
-        return db.user_count() == 0
+        if db.user_count() > 0:
+            return False
     except Exception:
-        # DB unreachable enough to not even count users => definitely
-        # unconfigured; allow setup so it can be fixed.
-        return True
+        return _is_local_operator(request)
+    return not _db_degraded() or _is_local_operator(request)
 
 
 @app.get("/setup", response_class=HTMLResponse)
@@ -1654,7 +1881,7 @@ def setup_get(request: Request, saved: str = ""):
     if auth.current_user_optional(request) is not None:
         # Logged in already → the real Settings tab (admin-gated).
         return RedirectResponse(url="/settings", status_code=303)
-    if not _setup_open():
+    if not _setup_open(request):
         # Accounts exist → setup is locked. Don't bounce silently (that
         # looked like a broken button); tell them WHY on the login page,
         # and which case they're in so they know what to do next.
@@ -1673,7 +1900,7 @@ async def setup_post(request: Request):
     # is async, so doing them inline would freeze the WHOLE event loop
     # for the duration (on Termux/mobile that looked like a dead button).
     # Run every blocking DB touch in the threadpool, bounded by a timeout.
-    if not await loop.run_in_executor(None, _setup_open):
+    if not await loop.run_in_executor(None, _setup_open, request):
         raise HTTPException(
             status_code=403,
             detail="Setup is locked — an account already exists. "
@@ -1682,6 +1909,7 @@ async def setup_post(request: Request):
     form = await request.form()
     values = {k: str(v) for k, v in form.items() if k.startswith("VORTEX_")
               or k in ("APP_PORT", "CLOUDFLARE_TUNNEL_TOKEN")}
+    _forget_token_if_url_changes(values)
     config.set_many(values)  # local file write — fast, safe on the loop
 
     def _apply_and_route() -> str:
@@ -1714,11 +1942,11 @@ async def setup_post(request: Request):
 @app.post("/api/setup/test-db")
 async def setup_test_db(request: Request):
     """Pre-auth connection test — only while setup is open."""
-    if not _setup_open():
+    if not _setup_open(request):
         raise HTTPException(status_code=403, detail="Setup is locked.")
     body = await request.json()
     url = str(body.get("url", "")).strip()
-    token = str(body.get("token", "")).strip() or config.get("VORTEX_SYNC_TOKEN")
+    token = _probe_token(url, str(body.get("token", "")).strip())
     ok, msg = await _run_db_probe(url, token)
     return JSONResponse({"ok": ok, ("message" if ok else "error"): msg})
 
@@ -2205,10 +2433,17 @@ async def ws_agent(ws: WebSocket):
         except Exception: pass
         return
 
-    device = db.authenticate_device(device_id, token)
+    # V5.43: agents treat "invalid credentials" as final and exit. Don't say
+    # that when it's our database that is down; they'll simply retry.
+    try:
+        device = db.authenticate_device(device_id, token)
+        reason = ("hub database unavailable" if device is None
+                  and _db_degraded() else "invalid credentials")
+    except Exception:
+        device, reason = None, "hub database unavailable"
     if device is None:
         try:
-            await ws.send_json({"type": "auth_fail", "error": "invalid credentials"})
+            await ws.send_json({"type": "auth_fail", "error": reason})
             await ws.close(code=1008)
         except Exception: pass
         return
@@ -2230,16 +2465,9 @@ async def ws_agent(ws: WebSocket):
         # (cheap, always fresh) so it can fail over without a hand-set URL.
         nodes = [n["url"] for n in db.list_node_endpoints(max_age=180)]
         ack = {"type": "auth_ok", "name": device["name"], "nodes": nodes}
-        # Mesh parity: when this hub is Turso-backed, hand the agent the
-        # sync creds so it can publish itself to `device_peers` and be
-        # reachable peer-to-peer (no hub in the data path) the same way the
-        # Driver APK is — the APK already holds these creds. Local-SQLite
-        # hubs have no mesh, so we send nothing and the agent stays hub-only.
-        _su = config.get("VORTEX_SYNC_URL")
-        _st = config.get("VORTEX_SYNC_TOKEN")
-        if _su and _st:
-            ack["sync_url"] = _su
-            ack["sync_token"] = _st
+        # Never put database credentials in here. V5.33-V5.42 did, which gave
+        # every enrolled device full control of every account. The hub lists
+        # PCs in the peer directory itself instead (see _publish_peer).
         await ws.send_json(ack)
     except Exception:
         await ws_router.registry.unregister(conn)
@@ -2263,6 +2491,9 @@ async def ws_agent(ws: WebSocket):
                     continue
                 if isinstance(msg, dict):
                     await conn.handle_incoming(msg)
+                    if msg.get("type") == "direct_info":
+                        await asyncio.get_event_loop().run_in_executor(
+                            None, _publish_peer, conn)
             elif data is not None:
                 await conn.handle_incoming_binary(data)
     except WebSocketDisconnect:

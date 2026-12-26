@@ -115,8 +115,8 @@ class DevicesActivity : AppCompatActivity() {
         // B11: read directly from Turso for the signed-in user. No hub
         // /api/account/devices round-trip; the device's enrollment is
         // implicit (any row in `devices` with owner_id == userId).
-        if (!Prefs.isTursoConfigured(this)) {
-            setStatus("Database not configured -- open Setup.", err = true)
+        if (!Prefs.isConnectionConfigured(this)) {
+            setStatus("Not connected to a hub yet -- open Connection setup.", err = true)
             renderList(emptyList()); return
         }
         val userId = Prefs.userId(this)
@@ -127,7 +127,10 @@ class DevicesActivity : AppCompatActivity() {
         setBusy(true)
         setStatus(getString(R.string.devices_loading), err = false)
         scope.launch {
-            val result = runCatching { fetchListFromTurso(userId) }
+            val result = runCatching {
+                if (Prefs.isTursoConfigured(this@DevicesActivity)) fetchListFromTurso(userId)
+                else fetchListFromHub()
+            }
             setBusy(false)
             result.onSuccess { items ->
                 renderList(items)
@@ -145,6 +148,27 @@ class DevicesActivity : AppCompatActivity() {
             }
         }
     }
+
+    private suspend fun fetchListFromHub(): List<DeviceItem> =
+        withContext(Dispatchers.IO) {
+            val ctx = this@DevicesActivity
+            val arr = HubApi.asDevice(ctx, "GET", "/api/account/devices")
+                .optJSONArray("devices") ?: org.json.JSONArray()
+            // "Online" is either connected to a hub or listed by itself.
+            val peers = Directory.listFresh(ctx)
+            (0 until arr.length()).mapNotNull { i ->
+                val d = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = d.optString("id")
+                DeviceItem(
+                    id = id,
+                    name = d.optString("name", "Unnamed"),
+                    online = d.optBoolean("online") || peers.containsKey(id),
+                    elsewhere = if (d.isNull("elsewhere")) null else d.optString("elsewhere"),
+                    lastSeen = if (d.isNull("last_seen")) null else d.optLong("last_seen"),
+                    thisDevice = d.optBoolean("this_device"),
+                )
+            }
+        }
 
     private suspend fun fetchListFromTurso(userId: Long): List<DeviceItem> =
         withContext(Dispatchers.IO) {

@@ -3,6 +3,46 @@
 All notable changes to this project. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [V5.43 + Driver 0.29.0] — 2026-12-26
+
+**Security fixes, and phone-to-PC connections that can work.**
+
+### Security
+- **The database token stays on the hub.** V5.33–V5.42 hubs sent it to every
+  device that connected. It gives full control of every account, so any
+  invited user could make themselves admin. PCs are now listed in the peer
+  directory by their hub, and agents delete the copy they had stored.
+- **The phone app signs in through a hub** and only needs its address. New
+  endpoints give a device its own account's peers and queued commands, and
+  nothing else. Phones with a saved database token keep working as before.
+- `DEFAULT_SYNC_URL` / `DEFAULT_SYNC_TOKEN` (V5.36) are gone: anyone with the
+  APK could have read the token. `-PvortexDefaultHubUrl` replaces them.
+- **A database outage no longer unlocks setup.** While a configured database
+  is failing, `/setup` and first-admin sign-up only work from the hub PC. A
+  stored token is never sent to a different database address. The hub also
+  reconnects by itself if the database was down when it started.
+- **Login limits can't be dodged** by faking `X-Forwarded-For`, and there is
+  now a limit per account as well as per address.
+
+If you used a shared database with an earlier version, **replace its token**.
+
+### Connections
+- Windows: the public URL file no longer starts with an invisible
+  byte-order mark, which made phones discard the hub's address.
+- Android refused all direct `ws://` links. They are now allowed, to private
+  and Tailscale addresses only.
+- The phone sent PCs an empty ticket, so they rejected every connection.
+- File downloads work phone → PC and hub → phone (the names differed).
+- Failed streams show their error in the app instead of waiting forever.
+- A PC with its own database settings can be found with no hub running.
+- Agents retry when the hub's database is down, instead of exiting.
+- `serve.ps1` rebuilds a venv whose Python was upgraded or removed.
+
+### Tests
+- `python -m unittest discover -t . -s tests` runs a real hub and agent
+  against an in-memory database. Also runs on every pull request.
+- The Android changes are compiled by CI but **not yet tried on a phone**.
+
 ## [V5.42] — 2026-06-22
 
 **Local end-to-end smoke test — the control plane is verified, not just

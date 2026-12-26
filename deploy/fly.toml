@@ -11,6 +11,7 @@ primary_region = "iad"           # pick one near you: fly platform regions
 
 [env]
   APP_PORT = "8080"
+  VORTEX_CLIENT_IP_HEADER = "fly-client-ip"   # set by Fly; used to limit login attempts
   # VORTEX_HUB_PUBLIC_URL is set after first deploy, once you know the
   # https://<app>.fly.dev hostname:  fly secrets set VORTEX_HUB_PUBLIC_URL=...
 
